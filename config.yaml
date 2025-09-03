@@ -1,0 +1,118 @@
+# Time Series API - Sample Configuration File
+# This file demonstrates the configuration options available in Phase 4
+
+# Application mode: rest, mcp, or hybrid
+mode: hybrid
+
+# Debug mode enables additional logging and debug endpoints
+debug: false
+
+# Environment: development, staging, production
+environment: development
+
+# Logging configuration
+logging:
+  # Log level: DEBUG, INFO, WARNING, ERROR, CRITICAL
+  level: INFO
+  
+  # JSON structured logging (recommended for production)
+  json_format: false
+  
+  # Log file path (optional - leave blank for console only)
+  file_path: "logs/ts_api.log"
+  
+  # Maximum log file size in bytes (10MB)
+  max_bytes: 10485760
+  
+  # Number of backup log files to keep
+  backup_count: 5
+  
+  # Enable console output
+  console_output: true
+
+# REST API server configuration
+rest:
+  # Server host (0.0.0.0 for all interfaces)
+  host: "0.0.0.0"
+  
+  # Server port
+  port: 8000
+  
+  # Enable auto-reload in development
+  reload: false
+  
+  # Number of worker processes (1 for development)
+  workers: 1
+  
+  # API metadata
+  title: "Time Series API"
+  description: "REST API for querying time-series data"
+  version: "1.0.0"
+  
+  # Documentation URLs
+  docs_url: "/docs"
+  redoc_url: "/redoc"
+
+# MCP server configuration
+mcp:
+  # Server name for MCP protocol
+  server_name: "timeseries-server"
+  
+  # Server version
+  server_version: "1.0.0"
+  
+  # Transport type: stdio or http
+  transport: "stdio"
+  
+  # HTTP transport settings (if transport is http)
+  http_host: "localhost"
+  http_port: 8001
+  
+  # Maximum concurrent connections
+  max_connections: 100
+  
+  # Request timeout in seconds
+  request_timeout: 30
+
+# Data processing configuration
+data:
+  # Default data frequency for queries
+  default_frequency: "1H"
+  
+  # Default limit for query results
+  default_limit: 100
+  
+  # Maximum allowed limit
+  max_limit: 10000
+  
+  # Default number of days to look back
+  default_days_back: 1
+  
+  # Enable data caching
+  cache_enabled: true
+  
+  # Cache TTL in seconds (5 minutes)
+  cache_ttl: 300
+  
+  # Available metrics for validation
+  available_metrics:
+    - "cpu_usage"
+    - "memory_usage"
+    - "temperature"
+
+# Performance and monitoring configuration
+performance:
+  # Enable performance metrics collection
+  enable_metrics: true
+  
+  # Slow query threshold in seconds
+  slow_query_threshold: 1.0
+  
+  # Maximum concurrent requests
+  max_concurrent_requests: 100
+  
+  # Health check interval in seconds
+  health_check_interval: 30
+  
+  # Memory limit in MB (0 to disable)
+  memory_limit_mb: 1024

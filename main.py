@@ -5,6 +5,10 @@ import pandas as pd
 import numpy as np
 from pydantic import BaseModel
 from dateutil import parser
+import logging
+
+# Set up logger for this module
+logger = logging.getLogger("ts_api.main")
 
 """
 This code defines a FastAPI application that exposes REST endpoints for querying and aggregating time-series data. The main features are:
@@ -58,6 +62,13 @@ def generate_sample_data(metric: str, start_time: datetime, end_time: datetime, 
     Returns:
         pd.DataFrame: DataFrame with columns ['timestamp', 'value', 'metric'].
     """
+    logger.debug(f"Generating sample data", extra={
+        "metric": metric,
+        "start_time": start_time.isoformat(),
+        "end_time": end_time.isoformat(),
+        "frequency": frequency
+    })
+    
     date_range = pd.date_range(start=start_time, end=end_time, freq=frequency)
 
     if metric == "cpu_usage":
@@ -84,6 +95,7 @@ def root():
     """
     Root endpoint. Returns a welcome message.
     """
+    logger.info("Root endpoint accessed")
     return {"message": "Time Series API - Use /docs for API documentation"}
 
 @app.get("/timeseries", response_model=TimeSeriesResponse)
@@ -107,6 +119,14 @@ def get_timeseries(
     Returns:
         TimeSeriesResponse: Time-series data and metadata.
     """
+    logger.info("Timeseries query received", extra={
+        "metric": metric,
+        "start_time": start_time,
+        "end_time": end_time,
+        "limit": limit,
+        "frequency": frequency
+    })
+    
     try:
         if start_time:
             start_dt = parser.parse(start_time)
@@ -119,6 +139,10 @@ def get_timeseries(
             end_dt = datetime.now()
 
         if start_dt >= end_dt:
+            logger.warning("Invalid time range", extra={
+                "start_time": start_dt.isoformat(),
+                "end_time": end_dt.isoformat()
+            })
             raise HTTPException(status_code=400, detail="Start time must be before end time")
 
         df = generate_sample_data(metric, start_dt, end_dt, frequency)
@@ -135,16 +159,33 @@ def get_timeseries(
                 for _, row in df.iterrows()
         ]
 
-        return TimeSeriesResponse(
+        response = TimeSeriesResponse(
                 data=data_points,
                 count=len(data_points),
                 start_time=df['timestamp'].min() if not df.empty else None,
                 end_time=df['timestamp'].max() if not df.empty else None
         )
+        
+        logger.info("Timeseries query completed successfully", extra={
+            "metric": metric,
+            "data_points_returned": len(data_points)
+        })
+        
+        return response
 
     except ValueError as e:
+        logger.error("Invalid time format in timeseries query", extra={
+            "error": str(e),
+            "metric": metric,
+            "start_time": start_time,
+            "end_time": end_time
+        })
         raise HTTPException(status_code=400, detail=f"Invalid time format: {str(e)}")
     except Exception as e:
+        logger.error("Internal server error in timeseries query", extra={
+            "error": str(e),
+            "metric": metric
+        })
         raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
 
 @app.get("/metrics")
@@ -155,13 +196,16 @@ def get_available_metrics():
     Returns:
         dict: List of supported metrics.
     """
-    return {
+    logger.info("Metrics endpoint accessed")
+    metrics = {
             "metrics": [
                     {"name": "cpu_usage", "description": "CPU usage percentage (0-100)"},
                     {"name": "memory_usage", "description": "Memory usage percentage (0-100)"},
                     {"name": "temperature", "description": "Temperature in Celsius"},
             ]
     }
+    logger.debug(f"Returned {len(metrics['metrics'])} available metrics")
+    return metrics
 
 @app.get("/timeseries/aggregate")
 def get_aggregated_timeseries(
@@ -184,6 +228,14 @@ def get_aggregated_timeseries(
     Returns:
         dict: Aggregated time-series data and metadata.
     """
+    logger.info("Aggregation query received", extra={
+        "metric": metric,
+        "start_time": start_time,
+        "end_time": end_time,
+        "aggregation": aggregation,
+        "window": window
+    })
+    
     try:
         if start_time:
             start_dt = parser.parse(start_time)
@@ -194,6 +246,13 @@ def get_aggregated_timeseries(
             end_dt = parser.parse(end_time)
         else:
             end_dt = datetime.now()
+
+        if start_dt >= end_dt:
+            logger.warning("Invalid time range in aggregation query", extra={
+                "start_time": start_dt.isoformat(),
+                "end_time": end_dt.isoformat()
+            })
+            raise HTTPException(status_code=400, detail="Start time must be before end time")
 
         df = generate_sample_data(metric, start_dt, end_dt, "15T")
         df.set_index('timestamp', inplace=True)
@@ -209,6 +268,10 @@ def get_aggregated_timeseries(
         elif aggregation == "count":
             aggregated = df['value'].resample(window).count()
         else:
+            logger.warning("Invalid aggregation method", extra={
+                "aggregation": aggregation,
+                "metric": metric
+            })
             raise HTTPException(status_code=400, detail="Invalid aggregation method")
 
         result = []
@@ -222,16 +285,36 @@ def get_aggregated_timeseries(
                         "window": window
                 })
 
-        return {
+        response = {
                 "data": result,
                 "count": len(result),
                 "aggregation": aggregation,
                 "window": window
         }
+        
+        logger.info("Aggregation query completed successfully", extra={
+            "metric": metric,
+            "aggregation": aggregation,
+            "window": window,
+            "data_points_returned": len(result)
+        })
+        
+        return response
 
     except ValueError as e:
+        logger.error("Invalid parameter in aggregation query", extra={
+            "error": str(e),
+            "metric": metric,
+            "aggregation": aggregation,
+            "window": window
+        })
         raise HTTPException(status_code=400, detail=f"Invalid parameter: {str(e)}")
     except Exception as e:
+        logger.error("Internal server error in aggregation query", extra={
+            "error": str(e),
+            "metric": metric,
+            "aggregation": aggregation
+        })
         raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
 
 if __name__ == "__main__":

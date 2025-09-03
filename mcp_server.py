@@ -31,6 +31,10 @@ from pydantic import BaseModel
 from dateutil import parser
 from sklearn.linear_model import LinearRegression
 from scipy import stats
+import logging
+
+# Set up logger for this module
+logger = logging.getLogger("ts_api.mcp_server")
 
 from mcp.server import Server, NotificationOptions
 from mcp.server.models import InitializationOptions
@@ -255,6 +259,11 @@ async def handle_call_tool(name: str, arguments: Dict[str, Any]) -> List[types.T
     Returns:
         List[types.TextContent]: Tool execution results.
     """
+    logger.info(f"MCP tool call received", extra={
+        "tool_name": name,
+        "arguments": arguments
+    })
+    
     try:
         if name == "query_timeseries":
             return await handle_query_timeseries(arguments)
@@ -267,8 +276,14 @@ async def handle_call_tool(name: str, arguments: Dict[str, Any]) -> List[types.T
         elif name == "forecast_trend":
             return await handle_forecast_trend(arguments)
         else:
+            logger.error(f"Unknown tool requested", extra={"tool_name": name})
             raise ValueError(f"Unknown tool: {name}")
     except Exception as e:
+        logger.error(f"Error executing MCP tool", extra={
+            "tool_name": name,
+            "error": str(e),
+            "arguments": arguments
+        })
         return [types.TextContent(
             type="text",
             text=f"Error executing tool '{name}': {str(e)}"
@@ -793,19 +808,26 @@ async def run_server():
     This function sets up the server to communicate via standard input/output,
     which is the primary transport mechanism for local MCP servers.
     """
-    async with mcp.server.stdio.stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream,
-            write_stream,
-            InitializationOptions(
-                server_name="timeseries-server",
-                server_version="1.0.0",
-                capabilities=server.get_capabilities(
-                    notification_options=NotificationOptions(),
-                    experimental_capabilities={},
+    logger.info("Starting MCP server with STDIO transport")
+    
+    try:
+        async with mcp.server.stdio.stdio_server() as (read_stream, write_stream):
+            logger.info("MCP server initialized successfully")
+            await server.run(
+                read_stream,
+                write_stream,
+                InitializationOptions(
+                    server_name="timeseries-server",
+                    server_version="1.0.0",
+                    capabilities=server.get_capabilities(
+                        notification_options=NotificationOptions(),
+                        experimental_capabilities={},
+                    ),
                 ),
-            ),
-        )
+            )
+    except Exception as e:
+        logger.error(f"MCP server error: {e}")
+        raise
 
 
 if __name__ == "__main__":
