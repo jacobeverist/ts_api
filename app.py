@@ -20,10 +20,13 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 import pandas as pd
 
 from config import init_config, AppConfig, get_config
 from mcp_server import server as mcp_server, run_server as run_mcp_server
+from security import SecurityMiddleware, init_security, get_security_config, get_rate_limiter
+from auth import init_auth, get_oauth2_handler
 import main
 
 
@@ -42,6 +45,8 @@ class AppState:
             "errors_total": 0,
             "uptime_seconds": 0
         }
+        self.security_middleware = None
+        self.rate_limiter = None
 
 
 # Global application state
@@ -127,13 +132,72 @@ class UnifiedApp:
         self.rest_app: Optional[FastAPI] = None
         self.performance_monitor_task: Optional[asyncio.Task] = None
         
+        # Initialize security system if enabled
+        if config.security.enable_security:
+            try:
+                # Convert config.security to security.SecurityConfig format
+                from security import SecurityConfig, RateLimitRule
+                security_config = SecurityConfig(
+                    default_rate_limit=RateLimitRule(
+                        requests_per_minute=config.security.public_rate_limit.requests_per_minute,
+                        requests_per_hour=config.security.public_rate_limit.requests_per_hour,
+                        burst_limit=config.security.public_rate_limit.burst_limit,
+                        window_size=config.security.public_rate_limit.window_size
+                    ),
+                    authenticated_rate_limit=RateLimitRule(
+                        requests_per_minute=config.security.authenticated_rate_limit.requests_per_minute,
+                        requests_per_hour=config.security.authenticated_rate_limit.requests_per_hour,
+                        burst_limit=config.security.authenticated_rate_limit.burst_limit,
+                        window_size=config.security.authenticated_rate_limit.window_size
+                    ),
+                    admin_rate_limit=RateLimitRule(
+                        requests_per_minute=config.security.admin_rate_limit.requests_per_minute,
+                        requests_per_hour=config.security.admin_rate_limit.requests_per_hour,
+                        burst_limit=config.security.admin_rate_limit.burst_limit,
+                        window_size=config.security.admin_rate_limit.window_size
+                    ),
+                    enable_security_headers=config.security.enable_security_headers,
+                    cors_origins=config.security.cors_origins,
+                    cors_methods=config.security.cors_methods,
+                    cors_headers=config.security.cors_headers,
+                    max_query_length=config.security.max_query_length,
+                    max_metric_name_length=config.security.max_metric_name_length,
+                    max_request_size=config.security.max_request_size,
+                    allowed_aggregations=set(config.security.allowed_aggregations),
+                    allowed_frequencies=set(config.security.allowed_frequencies),
+                    blocked_ips=set(config.security.blocked_ips),
+                    allowed_ips=set(config.security.allowed_ips) if config.security.allowed_ips else None,
+                    blocked_user_agents=set(config.security.blocked_user_agents)
+                )
+                
+                init_security(security_config)
+                app_state.rate_limiter = get_rate_limiter()
+                
+                # Initialize authentication if needed
+                from auth import JWTConfig
+                jwt_config = JWTConfig()
+                init_auth(jwt_config)
+                
+                self.logger.info("Security system initialized", extra={
+                    "rate_limiting_enabled": config.security.enable_rate_limiting,
+                    "security_headers_enabled": config.security.enable_security_headers,
+                    "ip_filtering_enabled": config.security.enable_ip_filtering,
+                    "input_validation_enabled": config.security.enable_input_validation
+                })
+                
+            except Exception as e:
+                self.logger.error(f"Failed to initialize security system: {e}")
+                # Continue without security if initialization fails
+                config.security.enable_security = False
+        
         app_state.config = config
         app_state.health_status = "ready"
         
         self.logger.info(f"Initialized UnifiedApp in {config.mode} mode", extra={
             "mode": config.mode,
             "environment": config.environment,
-            "debug": config.debug
+            "debug": config.debug,
+            "security_enabled": config.security.enable_security
         })
     
     async def start_rest_server(self) -> None:
@@ -176,6 +240,38 @@ class UnifiedApp:
             docs_url=self.config.rest.docs_url,
             redoc_url=self.config.rest.redoc_url
         )
+        
+        # Add CORS middleware first
+        if self.config.security.enable_security and self.config.security.cors_origins:
+            app.add_middleware(
+                CORSMiddleware,
+                allow_origins=self.config.security.cors_origins,
+                allow_credentials=True,
+                allow_methods=self.config.security.cors_methods,
+                allow_headers=self.config.security.cors_headers,
+            )
+            self.logger.info("CORS middleware enabled", extra={
+                "origins": self.config.security.cors_origins,
+                "methods": self.config.security.cors_methods
+            })
+        
+        # Add SecurityMiddleware if security is enabled
+        if self.config.security.enable_security:
+            try:
+                from security import SecurityConfig, RateLimitRule
+                security_config = get_security_config()
+                security_middleware = SecurityMiddleware(app, security_config)
+                app.add_middleware(SecurityMiddleware, config=security_config)
+                app_state.security_middleware = security_middleware
+                
+                self.logger.info("SecurityMiddleware enabled", extra={
+                    "rate_limiting": self.config.security.enable_rate_limiting,
+                    "input_validation": self.config.security.enable_input_validation,
+                    "ip_filtering": self.config.security.enable_ip_filtering
+                })
+            except Exception as e:
+                self.logger.error(f"Failed to add SecurityMiddleware: {e}")
+                # Continue without security middleware
         
         # Add middleware for logging and performance monitoring
         @app.middleware("http")
@@ -226,13 +322,81 @@ class UnifiedApp:
             uptime_seconds = (datetime.now() - app_state.startup_time).total_seconds()
             app_state.performance_metrics["uptime_seconds"] = uptime_seconds
             
-            return {
+            health_data = {
                 "status": app_state.health_status,
                 "mode": self.config.mode,
                 "uptime_seconds": uptime_seconds,
                 "metrics": app_state.performance_metrics,
                 "timestamp": datetime.utcnow().isoformat()
             }
+            
+            # Add security/rate limiting status if enabled
+            if self.config.security.enable_security:
+                security_status = {
+                    "security_enabled": True,
+                    "rate_limiting_enabled": self.config.security.enable_rate_limiting,
+                    "security_headers_enabled": self.config.security.enable_security_headers,
+                    "ip_filtering_enabled": self.config.security.enable_ip_filtering,
+                    "input_validation_enabled": self.config.security.enable_input_validation
+                }
+                
+                # Add rate limiter statistics if available
+                if app_state.rate_limiter and self.config.security.enable_rate_limiting:
+                    try:
+                        # Clean up expired entries and get stats
+                        cleaned_count = app_state.rate_limiter.cleanup_expired()
+                        total_clients = len(app_state.rate_limiter.clients)
+                        
+                        security_status["rate_limiter"] = {
+                            "active_clients": total_clients,
+                            "expired_cleaned": cleaned_count,
+                            "rate_limits": {
+                                "public": {
+                                    "requests_per_minute": self.config.security.public_rate_limit.requests_per_minute,
+                                    "burst_limit": self.config.security.public_rate_limit.burst_limit
+                                },
+                                "authenticated": {
+                                    "requests_per_minute": self.config.security.authenticated_rate_limit.requests_per_minute,
+                                    "burst_limit": self.config.security.authenticated_rate_limit.burst_limit
+                                },
+                                "admin": {
+                                    "requests_per_minute": self.config.security.admin_rate_limit.requests_per_minute,
+                                    "burst_limit": self.config.security.admin_rate_limit.burst_limit
+                                }
+                            }
+                        }
+                    except Exception as e:
+                        security_status["rate_limiter"] = {"error": f"Failed to get rate limiter stats: {e}"}
+                
+                # Add MCP server rate limiting status in hybrid mode
+                if self.config.mode in ['mcp', 'hybrid']:
+                    try:
+                        from mcp_server import rate_limiting_enabled, rate_limit_rules
+                        security_status["mcp_rate_limiting"] = {
+                            "enabled": rate_limiting_enabled,
+                            "rules": {
+                                "public": {
+                                    "requests_per_minute": rate_limit_rules["public"].requests_per_minute,
+                                    "burst_limit": rate_limit_rules["public"].burst_limit
+                                },
+                                "authenticated": {
+                                    "requests_per_minute": rate_limit_rules["authenticated"].requests_per_minute,
+                                    "burst_limit": rate_limit_rules["authenticated"].burst_limit
+                                },
+                                "admin": {
+                                    "requests_per_minute": rate_limit_rules["admin"].requests_per_minute,
+                                    "burst_limit": rate_limit_rules["admin"].burst_limit
+                                }
+                            }
+                        }
+                    except Exception as e:
+                        security_status["mcp_rate_limiting"] = {"error": f"Failed to get MCP rate limiter info: {e}"}
+                
+                health_data["security"] = security_status
+            else:
+                health_data["security"] = {"security_enabled": False}
+            
+            return health_data
         
         # Add configuration endpoint for debugging
         @app.get("/config")
@@ -241,7 +405,7 @@ class UnifiedApp:
             if not self.config.debug:
                 return {"error": "Configuration endpoint only available in debug mode"}
             
-            return {
+            config_data = {
                 "mode": self.config.mode,
                 "environment": self.config.environment,
                 "logging_level": self.config.logging.level,
@@ -253,8 +417,29 @@ class UnifiedApp:
                 "mcp_config": {
                     "server_name": self.config.mcp.server_name,
                     "transport": self.config.mcp.transport
-                } if self.config.mode in ['mcp', 'hybrid'] else None
+                } if self.config.mode in ['mcp', 'hybrid'] else None,
+                "security_config": {
+                    "enabled": self.config.security.enable_security,
+                    "rate_limiting": self.config.security.enable_rate_limiting,
+                    "security_headers": self.config.security.enable_security_headers,
+                    "ip_filtering": self.config.security.enable_ip_filtering,
+                    "input_validation": self.config.security.enable_input_validation,
+                    "public_rate_limit": {
+                        "requests_per_minute": self.config.security.public_rate_limit.requests_per_minute,
+                        "burst_limit": self.config.security.public_rate_limit.burst_limit
+                    },
+                    "authenticated_rate_limit": {
+                        "requests_per_minute": self.config.security.authenticated_rate_limit.requests_per_minute,
+                        "burst_limit": self.config.security.authenticated_rate_limit.burst_limit
+                    },
+                    "admin_rate_limit": {
+                        "requests_per_minute": self.config.security.admin_rate_limit.requests_per_minute,
+                        "burst_limit": self.config.security.admin_rate_limit.burst_limit
+                    }
+                } if self.config.security.enable_security else {"enabled": False}
             }
+            
+            return config_data
         
         return app
     
@@ -263,11 +448,50 @@ class UnifiedApp:
         try:
             self.logger.info(f"Starting MCP server '{self.config.mcp.server_name}' with {self.config.mcp.transport} transport")
             
+            # Initialize MCP server with security configuration if enabled
+            if self.config.security.enable_security:
+                from mcp_server import init_rate_limiting
+                from security import RateLimitRule
+                
+                # Convert config rate limit rules to MCP server format
+                mcp_rate_rules = {
+                    "public": RateLimitRule(
+                        requests_per_minute=self.config.security.public_rate_limit.requests_per_minute,
+                        requests_per_hour=self.config.security.public_rate_limit.requests_per_hour,
+                        burst_limit=self.config.security.public_rate_limit.burst_limit,
+                        window_size=self.config.security.public_rate_limit.window_size
+                    ),
+                    "authenticated": RateLimitRule(
+                        requests_per_minute=self.config.security.authenticated_rate_limit.requests_per_minute,
+                        requests_per_hour=self.config.security.authenticated_rate_limit.requests_per_hour,
+                        burst_limit=self.config.security.authenticated_rate_limit.burst_limit,
+                        window_size=self.config.security.authenticated_rate_limit.window_size
+                    ),
+                    "admin": RateLimitRule(
+                        requests_per_minute=self.config.security.admin_rate_limit.requests_per_minute,
+                        requests_per_hour=self.config.security.admin_rate_limit.requests_per_hour,
+                        burst_limit=self.config.security.admin_rate_limit.burst_limit,
+                        window_size=self.config.security.admin_rate_limit.window_size
+                    )
+                }
+                
+                init_rate_limiting(
+                    enabled=self.config.security.enable_rate_limiting,
+                    rules=mcp_rate_rules
+                )
+                
+                self.logger.info("MCP server security initialized", extra={
+                    "rate_limiting_enabled": self.config.security.enable_rate_limiting,
+                    "public_limit": mcp_rate_rules["public"].requests_per_minute,
+                    "authenticated_limit": mcp_rate_rules["authenticated"].requests_per_minute,
+                    "admin_limit": mcp_rate_rules["admin"].requests_per_minute
+                })
+            
             if self.config.mcp.transport == "stdio":
                 app_state.mcp_server_task = asyncio.create_task(run_mcp_server())
                 await app_state.mcp_server_task
             elif self.config.mcp.transport == "http":
-                # HTTP transport would be implemented here
+                # HTTP transport would be implemented here with full rate limiting support
                 # For now, fall back to STDIO
                 self.logger.warning("HTTP transport not yet implemented, falling back to STDIO")
                 app_state.mcp_server_task = asyncio.create_task(run_mcp_server())
@@ -422,6 +646,42 @@ def create_sample_config_file(file_path: str) -> None:
             "enable_metrics": True,
             "slow_query_threshold": 1.0,
             "max_concurrent_requests": 100
+        },
+        "security": {
+            "enable_security": True,
+            "enable_rate_limiting": True,
+            "enable_security_headers": True,
+            "enable_ip_filtering": False,
+            "enable_input_validation": True,
+            "public_rate_limit": {
+                "requests_per_minute": 60,
+                "requests_per_hour": 500,
+                "burst_limit": 5,
+                "window_size": 60
+            },
+            "authenticated_rate_limit": {
+                "requests_per_minute": 200,
+                "requests_per_hour": 2000,
+                "burst_limit": 20,
+                "window_size": 60
+            },
+            "admin_rate_limit": {
+                "requests_per_minute": 500,
+                "requests_per_hour": 5000,
+                "burst_limit": 50,
+                "window_size": 60
+            },
+            "cors_origins": ["http://localhost:3000", "http://localhost:8080"],
+            "cors_methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+            "cors_headers": ["*"],
+            "max_query_length": 1000,
+            "max_metric_name_length": 100,
+            "max_request_size": 1048576,
+            "allowed_aggregations": ["mean", "sum", "min", "max", "count", "std"],
+            "allowed_frequencies": ["1T", "5T", "15T", "30T", "1H", "6H", "12H", "1D"],
+            "blocked_ips": [],
+            "allowed_ips": null,
+            "blocked_user_agents": ["bot", "crawler", "scraper"]
         }
     }
     

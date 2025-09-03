@@ -6,6 +6,16 @@ import numpy as np
 from pydantic import BaseModel
 from dateutil import parser
 import logging
+import asyncio
+import hashlib
+import json
+
+try:
+    from cache import CacheManager, CacheConfig, CacheBackend
+    CACHE_AVAILABLE = True
+except ImportError:
+    CACHE_AVAILABLE = False
+    CacheManager = None
 
 # Set up logger for this module
 logger = logging.getLogger("ts_api.main")
@@ -31,6 +41,113 @@ app = FastAPI(
         description="REST API for querying time-series data",
         version="1.0.0"
 )
+
+# Global cache manager instance
+cache_manager = None
+
+async def init_cache(cache_config: Optional['CacheConfig'] = None):
+    """Initialize the cache manager."""
+    global cache_manager
+    if CACHE_AVAILABLE and cache_config and cache_config.enabled:
+        try:
+            cache_manager = CacheManager(cache_config)
+            await cache_manager.start()
+            logger.info("Cache system initialized successfully")
+            
+            # Warm cache with common queries if configured
+            if cache_config.warm_cache_on_startup:
+                await warm_cache()
+        except Exception as e:
+            logger.warning(f"Failed to initialize cache: {e}")
+            cache_manager = None
+    else:
+        logger.info("Cache system disabled or unavailable")
+
+async def warm_cache():
+    """Pre-populate cache with common queries."""
+    if not cache_manager:
+        return
+        
+    try:
+        logger.info("Warming cache with common queries...")
+        
+        # Common query patterns
+        common_queries = [
+            {"metric": "cpu_usage", "limit": 100},
+            {"metric": "memory_usage", "limit": 100}, 
+            {"metric": "temperature", "limit": 100},
+            {"metric": "cpu_usage", "limit": 24, "frequency": "1H"},
+            {"metric": "memory_usage", "limit": 24, "frequency": "1H"},
+        ]
+        
+        for query in common_queries:
+            cache_key = _generate_cache_key("timeseries", **query)
+            # Check if already cached
+            cached = await cache_manager.get(cache_key)
+            if cached is None:
+                # Generate and cache the data
+                data = await _generate_sample_data_cached(**query)
+                logger.debug(f"Warmed cache for query: {query}")
+                
+        logger.info("Cache warming completed")
+    except Exception as e:
+        logger.warning(f"Cache warming failed: {e}")
+
+def _generate_cache_key(operation: str, **kwargs) -> str:
+    """Generate a cache key for the given operation and parameters."""
+    # Sort parameters for consistent cache keys
+    sorted_params = sorted(kwargs.items())
+    key_data = f"{operation}:{','.join(f'{k}={v}' for k, v in sorted_params)}"
+    return hashlib.md5(key_data.encode()).hexdigest()
+
+async def _generate_sample_data_cached(**kwargs) -> dict:
+    """Generate sample data with caching."""
+    cache_key = _generate_cache_key("timeseries", **kwargs)
+    
+    # Try to get from cache first
+    if cache_manager:
+        cached_result = await cache_manager.get(cache_key)
+        if cached_result:
+            logger.debug(f"Cache hit for key: {cache_key}")
+            return cached_result
+    
+    # Generate data if not cached
+    result = _generate_sample_data_sync(**kwargs)
+    
+    # Cache the result
+    if cache_manager:
+        await cache_manager.set(cache_key, result)
+        logger.debug(f"Cached result for key: {cache_key}")
+    
+    return result
+
+def _generate_sample_data_sync(**kwargs) -> dict:
+    """Synchronous wrapper for generate_sample_data."""
+    # Extract parameters
+    metric = kwargs.get('metric', 'cpu_usage')
+    start_time = kwargs.get('start_time')
+    end_time = kwargs.get('end_time')
+    limit = kwargs.get('limit', 100)
+    frequency = kwargs.get('frequency', '1H')
+    
+    # Call the existing generate_sample_data function
+    data = generate_sample_data(metric, start_time, end_time, limit, frequency)
+    
+    # Convert to serializable format
+    result = {
+        'data': [
+            {
+                'timestamp': point.timestamp.isoformat(),
+                'value': point.value,
+                'metric': point.metric
+            } for point in data
+        ],
+        'count': len(data),
+        'start_time': data[0].timestamp.isoformat() if data else None,
+        'end_time': data[-1].timestamp.isoformat() if data else None
+    }
+    
+    return result
 
 class TimeSeriesPoint(BaseModel):
     """
@@ -99,7 +216,7 @@ def root():
     return {"message": "Time Series API - Use /docs for API documentation"}
 
 @app.get("/timeseries", response_model=TimeSeriesResponse)
-def get_timeseries(
+async def get_timeseries(
         metric: str = Query(..., description="Metric name to query"),
         start_time: Optional[str] = Query(None, description="Start time (ISO format)"),
         end_time: Optional[str] = Query(None, description="End time (ISO format)"),
@@ -145,6 +262,35 @@ def get_timeseries(
             })
             raise HTTPException(status_code=400, detail="Start time must be before end time")
 
+        # Try to get cached data first
+        cache_key = _generate_cache_key("timeseries", 
+                                      metric=metric, 
+                                      start_time=start_dt.isoformat(), 
+                                      end_time=end_dt.isoformat(), 
+                                      limit=limit, 
+                                      frequency=frequency)
+        
+        if cache_manager:
+            cached_result = await cache_manager.get(cache_key)
+            if cached_result:
+                logger.info("Cache hit for timeseries query", extra={"cache_key": cache_key[:16]})
+                # Convert cached result back to response format
+                data_points = [
+                    TimeSeriesPoint(
+                        timestamp=parser.parse(point['timestamp']),
+                        value=point['value'],
+                        metric=point['metric']
+                    ) for point in cached_result['data']
+                ]
+                
+                return TimeSeriesResponse(
+                    data=data_points,
+                    count=cached_result['count'],
+                    start_time=parser.parse(cached_result['start_time']) if cached_result['start_time'] else None,
+                    end_time=parser.parse(cached_result['end_time']) if cached_result['end_time'] else None
+                )
+
+        # Generate data if not cached
         df = generate_sample_data(metric, start_dt, end_dt, frequency)
 
         if limit and len(df) > limit:
@@ -165,6 +311,23 @@ def get_timeseries(
                 start_time=df['timestamp'].min() if not df.empty else None,
                 end_time=df['timestamp'].max() if not df.empty else None
         )
+        
+        # Cache the result
+        if cache_manager:
+            cache_data = {
+                'data': [
+                    {
+                        'timestamp': point.timestamp.isoformat(),
+                        'value': point.value,
+                        'metric': point.metric
+                    } for point in response.data
+                ],
+                'count': response.count,
+                'start_time': response.start_time.isoformat() if response.start_time else None,
+                'end_time': response.end_time.isoformat() if response.end_time else None
+            }
+            await cache_manager.set(cache_key, cache_data)
+            logger.debug("Cached timeseries result", extra={"cache_key": cache_key[:16]})
         
         logger.info("Timeseries query completed successfully", extra={
             "metric": metric,
@@ -208,7 +371,7 @@ def get_available_metrics():
     return metrics
 
 @app.get("/timeseries/aggregate")
-def get_aggregated_timeseries(
+async def get_aggregated_timeseries(
         metric: str = Query(..., description="Metric name to query"),
         start_time: Optional[str] = Query(None, description="Start time (ISO format)"),
         end_time: Optional[str] = Query(None, description="End time (ISO format)"),
@@ -254,6 +417,20 @@ def get_aggregated_timeseries(
             })
             raise HTTPException(status_code=400, detail="Start time must be before end time")
 
+        # Try to get cached aggregated data first
+        cache_key = _generate_cache_key("aggregate", 
+                                      metric=metric, 
+                                      start_time=start_dt.isoformat(), 
+                                      end_time=end_dt.isoformat(), 
+                                      aggregation=aggregation,
+                                      window=window)
+        
+        if cache_manager:
+            cached_result = await cache_manager.get(cache_key)
+            if cached_result:
+                logger.info("Cache hit for aggregation query", extra={"cache_key": cache_key[:16]})
+                return cached_result
+
         df = generate_sample_data(metric, start_dt, end_dt, "15T")
         df.set_index('timestamp', inplace=True)
 
@@ -291,6 +468,11 @@ def get_aggregated_timeseries(
                 "aggregation": aggregation,
                 "window": window
         }
+        
+        # Cache the result
+        if cache_manager:
+            await cache_manager.set(cache_key, response)
+            logger.debug("Cached aggregation result", extra={"cache_key": cache_key[:16]})
         
         logger.info("Aggregation query completed successfully", extra={
             "metric": metric,

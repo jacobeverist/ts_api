@@ -65,6 +65,52 @@ class DataConfig:
 
 
 @dataclass
+class RateLimitRule:
+    """Rate limiting rule configuration."""
+    requests_per_minute: int = 100
+    requests_per_hour: int = 1000
+    burst_limit: int = 10
+    window_size: int = 60  # seconds
+
+
+@dataclass
+class SecurityConfig:
+    """Security and rate limiting configuration."""
+    # Enable/disable security features
+    enable_security: bool = True
+    enable_rate_limiting: bool = True
+    enable_security_headers: bool = True
+    enable_ip_filtering: bool = False
+    enable_input_validation: bool = True
+    
+    # Rate limiting rules by security level
+    public_rate_limit: RateLimitRule = field(default_factory=lambda: RateLimitRule(60, 500, 5, 60))
+    authenticated_rate_limit: RateLimitRule = field(default_factory=lambda: RateLimitRule(200, 2000, 20, 60))
+    admin_rate_limit: RateLimitRule = field(default_factory=lambda: RateLimitRule(500, 5000, 50, 60))
+    
+    # Security headers
+    cors_origins: List[str] = field(default_factory=lambda: ["http://localhost:3000", "http://localhost:8080"])
+    cors_methods: List[str] = field(default_factory=lambda: ["GET", "POST", "PUT", "DELETE", "OPTIONS"])
+    cors_headers: List[str] = field(default_factory=lambda: ["*"])
+    
+    # Input validation limits
+    max_query_length: int = 1000
+    max_metric_name_length: int = 100
+    max_request_size: int = 1024 * 1024  # 1MB
+    
+    # Allowed values for validation
+    allowed_aggregations: List[str] = field(default_factory=lambda: ["mean", "sum", "min", "max", "count", "std"])
+    allowed_frequencies: List[str] = field(default_factory=lambda: ["1T", "5T", "15T", "30T", "1H", "6H", "12H", "1D"])
+    
+    # IP filtering (disabled by default)
+    blocked_ips: List[str] = field(default_factory=list)
+    allowed_ips: Optional[List[str]] = None
+    
+    # User agent filtering
+    blocked_user_agents: List[str] = field(default_factory=lambda: ["bot", "crawler", "scraper"])
+
+
+@dataclass
 class PerformanceConfig:
     """Performance and monitoring configuration."""
     enable_metrics: bool = True
@@ -72,6 +118,35 @@ class PerformanceConfig:
     max_concurrent_requests: int = 100
     health_check_interval: int = 30  # seconds
     memory_limit_mb: int = 1024  # 1GB
+
+
+@dataclass
+class CacheConfig:
+    """Caching system configuration."""
+    enabled: bool = True
+    backend: str = "memory"  # memory, redis, hybrid
+    default_ttl: int = 300  # 5 minutes
+    max_size: int = 1000  # Max items in memory cache
+    
+    # Redis configuration
+    redis_url: str = "redis://localhost:6379"
+    redis_db: int = 0
+    redis_password: Optional[str] = None
+    redis_max_connections: int = 10
+    
+    # Cache strategies
+    strategy: str = "lru"  # lru, lfu, ttl
+    compression_enabled: bool = True
+    compression_threshold: int = 1024  # bytes
+    
+    # Cache warming
+    warm_cache_on_startup: bool = True
+    preload_common_queries: bool = True
+    
+    # Performance settings
+    cache_stats_enabled: bool = True
+    cleanup_interval: int = 60  # seconds
+    max_memory_usage_mb: int = 256
 
 
 @dataclass
@@ -88,6 +163,8 @@ class AppConfig:
     mcp: McpConfig = field(default_factory=McpConfig)
     data: DataConfig = field(default_factory=DataConfig)
     performance: PerformanceConfig = field(default_factory=PerformanceConfig)
+    security: SecurityConfig = field(default_factory=SecurityConfig)
+    cache: CacheConfig = field(default_factory=CacheConfig)
 
 
 class ConfigManager:
@@ -196,6 +273,20 @@ class ConfigManager:
                 if hasattr(base_config.performance, key):
                     setattr(base_config.performance, key, value)
         
+        # Security configuration
+        if 'security' in file_config:
+            sec_config = file_config['security']
+            for key, value in sec_config.items():
+                if key in ['public_rate_limit', 'authenticated_rate_limit', 'admin_rate_limit']:
+                    # Handle rate limit rule sub-objects
+                    if isinstance(value, dict):
+                        current_rule = getattr(base_config.security, key)
+                        for rule_key, rule_value in value.items():
+                            if hasattr(current_rule, rule_key):
+                                setattr(current_rule, rule_key, rule_value)
+                elif hasattr(base_config.security, key):
+                    setattr(base_config.security, key, value)
+        
         return base_config
     
     def _load_from_environment(self, config: AppConfig) -> AppConfig:
@@ -230,6 +321,31 @@ class ConfigManager:
         # Performance configuration
         config.performance.max_concurrent_requests = int(os.getenv('TS_API_MAX_CONCURRENT', str(config.performance.max_concurrent_requests)))
         config.performance.memory_limit_mb = int(os.getenv('TS_API_MEMORY_LIMIT_MB', str(config.performance.memory_limit_mb)))
+        
+        # Security configuration environment variables
+        config.security.enable_security = os.getenv('TS_API_ENABLE_SECURITY', str(config.security.enable_security)).lower() == 'true'
+        config.security.enable_rate_limiting = os.getenv('TS_API_ENABLE_RATE_LIMITING', str(config.security.enable_rate_limiting)).lower() == 'true'
+        config.security.enable_security_headers = os.getenv('TS_API_ENABLE_SECURITY_HEADERS', str(config.security.enable_security_headers)).lower() == 'true'
+        config.security.enable_ip_filtering = os.getenv('TS_API_ENABLE_IP_FILTERING', str(config.security.enable_ip_filtering)).lower() == 'true'
+        config.security.enable_input_validation = os.getenv('TS_API_ENABLE_INPUT_VALIDATION', str(config.security.enable_input_validation)).lower() == 'true'
+        
+        # Rate limiting rules
+        if os.getenv('TS_API_PUBLIC_RATE_LIMIT'):
+            config.security.public_rate_limit.requests_per_minute = int(os.getenv('TS_API_PUBLIC_RATE_LIMIT'))
+        if os.getenv('TS_API_AUTH_RATE_LIMIT'):
+            config.security.authenticated_rate_limit.requests_per_minute = int(os.getenv('TS_API_AUTH_RATE_LIMIT'))
+        if os.getenv('TS_API_ADMIN_RATE_LIMIT'):
+            config.security.admin_rate_limit.requests_per_minute = int(os.getenv('TS_API_ADMIN_RATE_LIMIT'))
+        
+        # Cache configuration environment variables
+        config.cache.enabled = os.getenv('TS_API_CACHE_ENABLED', str(config.cache.enabled)).lower() == 'true'
+        config.cache.backend = os.getenv('TS_API_CACHE_BACKEND', config.cache.backend)
+        config.cache.default_ttl = int(os.getenv('TS_API_CACHE_TTL', str(config.cache.default_ttl)))
+        config.cache.max_size = int(os.getenv('TS_API_CACHE_MAX_SIZE', str(config.cache.max_size)))
+        config.cache.redis_url = os.getenv('TS_API_REDIS_URL', config.cache.redis_url)
+        config.cache.redis_db = int(os.getenv('TS_API_REDIS_DB', str(config.cache.redis_db)))
+        config.cache.strategy = os.getenv('TS_API_CACHE_STRATEGY', config.cache.strategy)
+        config.cache.compression_enabled = os.getenv('TS_API_CACHE_COMPRESSION', str(config.cache.compression_enabled)).lower() == 'true'
         
         return config
     
@@ -312,6 +428,42 @@ class ConfigManager:
                 'max_concurrent_requests': config.performance.max_concurrent_requests,
                 'health_check_interval': config.performance.health_check_interval,
                 'memory_limit_mb': config.performance.memory_limit_mb
+            },
+            'security': {
+                'enable_security': config.security.enable_security,
+                'enable_rate_limiting': config.security.enable_rate_limiting,
+                'enable_security_headers': config.security.enable_security_headers,
+                'enable_ip_filtering': config.security.enable_ip_filtering,
+                'enable_input_validation': config.security.enable_input_validation,
+                'public_rate_limit': {
+                    'requests_per_minute': config.security.public_rate_limit.requests_per_minute,
+                    'requests_per_hour': config.security.public_rate_limit.requests_per_hour,
+                    'burst_limit': config.security.public_rate_limit.burst_limit,
+                    'window_size': config.security.public_rate_limit.window_size
+                },
+                'authenticated_rate_limit': {
+                    'requests_per_minute': config.security.authenticated_rate_limit.requests_per_minute,
+                    'requests_per_hour': config.security.authenticated_rate_limit.requests_per_hour,
+                    'burst_limit': config.security.authenticated_rate_limit.burst_limit,
+                    'window_size': config.security.authenticated_rate_limit.window_size
+                },
+                'admin_rate_limit': {
+                    'requests_per_minute': config.security.admin_rate_limit.requests_per_minute,
+                    'requests_per_hour': config.security.admin_rate_limit.requests_per_hour,
+                    'burst_limit': config.security.admin_rate_limit.burst_limit,
+                    'window_size': config.security.admin_rate_limit.window_size
+                },
+                'cors_origins': config.security.cors_origins,
+                'cors_methods': config.security.cors_methods,
+                'cors_headers': config.security.cors_headers,
+                'max_query_length': config.security.max_query_length,
+                'max_metric_name_length': config.security.max_metric_name_length,
+                'max_request_size': config.security.max_request_size,
+                'allowed_aggregations': config.security.allowed_aggregations,
+                'allowed_frequencies': config.security.allowed_frequencies,
+                'blocked_ips': config.security.blocked_ips,
+                'allowed_ips': config.security.allowed_ips,
+                'blocked_user_agents': config.security.blocked_user_agents
             }
         }
     
