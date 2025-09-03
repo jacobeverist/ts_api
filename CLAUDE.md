@@ -1,5 +1,17 @@
 # CLAUDE.md
 
+## Additional Context
+
+The @README.md file provides instructions as well as an overview of the project, including its purpose, architecture, and key components.
+
+See @PLAN.md for current MCP project plan and milestones.  We are currently in Phase 5.
+
+The response for Phase 1 is in @PHASE1_DOCUMENTATION.md .
+The response for Phase 2 is in @PHASE2_DOCUMENTATION.md .
+The ocumentation for Phase 3 is in @PHASE3_MCP_CLIENT_DOCUMENTATION.md .
+The response for Phase 4 is in @PHASE4_DOCUMENTATION.md .
+
+
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Common Commands
