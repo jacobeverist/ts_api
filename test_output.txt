@@ -1,0 +1,65 @@
+Starting MCP Server Tests
+
+==================================================
+Testing data generation...
+✓ CPU data generation works
+✓ Memory data generation works
+✓ Temperature data generation works
+Data generation tests passed!
+
+Testing tool discovery...
+✓ Tool discovery works
+  Found tools: ['query_timeseries', 'get_metrics', 'aggregate_data', 'detect_anomalies', 'forecast_trend']
+Tool discovery tests passed!
+
+Testing query_timeseries tool...
+✓ Basic query_timeseries works
+✓ Query with time range works
+✓ Error handling works
+query_timeseries tool tests passed!
+
+Testing get_metrics tool...
+✓ get_metrics tool works
+get_metrics tool tests passed!
+
+Testing aggregate_data tool...
+✓ Basic aggregation works
+✓ All aggregation methods work
+✓ Aggregation with time range works
+✓ Error handling works
+aggregate_data tool tests passed!
+
+Testing detect_anomalies tool...
+✓ Basic anomaly detection works
+✓ IQR anomaly detection works
+✓ Anomaly detection with time range works
+✓ Error handling works
+detect_anomalies tool tests passed!
+
+Testing forecast_trend tool...
+✓ Basic linear forecasting works
+✓ Moving average forecasting works
+✓ Forecasting with time range works
+✓ Error handling works
+forecast_trend tool tests passed!
+
+Testing MCP resources...
+✓ Resource listing works
+✓ Resource reading works
+✓ 7-day resource reading works
+✓ Resource error handling works
+MCP resource tests passed!
+
+==================================================
+🎉 All tests passed! MCP Server Phase 2 is working correctly.
+
+MCP Server Phase 2 implementation is complete with:
+- ✅ Phase 1 features (query_timeseries, get_metrics)
+- ✅ aggregate_data tool with pandas resampling
+- ✅ detect_anomalies tool with z-score and IQR methods
+- ✅ forecast_trend tool with linear regression and moving averages
+- ✅ MCP resource endpoints for cached data access
+- ✅ Resource listing and reading functionality
+- ✅ Comprehensive test coverage for all 5 tools
+- ✅ Error handling and validation
+- ✅ Backward compatibility with Phase 1
