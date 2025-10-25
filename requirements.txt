@@ -67,3 +67,5 @@ ipaddress  # Built-in module for IP validation
 
 # Development and debugging
 coverage>=7.0.0
+
+requests

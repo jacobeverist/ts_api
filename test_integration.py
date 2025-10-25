@@ -30,7 +30,7 @@ from fastapi.testclient import TestClient
 from config import init_config, AppConfig
 from app import UnifiedApp
 import main
-from mcp_client import TimeSeriesClient
+from mcp_client import MCPClient
 
 
 # Test configuration for integration tests
